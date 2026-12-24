@@ -1,0 +1,17 @@
+#!/bin/sh
+# Codex segment of the tmux bar for the pane being looked at. Codex has no
+# periodic refresh, so this is also where a green (done) answer fades to blue.
+state=/tmp/codex_state_$1
+status=/tmp/codex_status_$1
+if [ ! -f "$state" ]; then
+  # Codex sends no hook until the first prompt, so read the model off its footer.
+  footer=$(tmux capture-pane -p -t "$1" | sed -nE 's/^ *([A-Za-z0-9. -]+) (none|minimal|low|medium|high|xhigh|max|ultra|persistent) · .*/\1|\2/p' | tail -1 | tr '[:upper:] ' '[:lower:]-')
+  model=${footer%|*} effort=${footer#*|}
+  if [ -n "$footer" ] && ! { grep -qF "]$model #" "$status" && grep -qF "]$effort#" "$status"; } 2>/dev/null; then
+    printf '{"model":"%s","effort":"%s"}' "$model" "$effort" | TMUX_PANE=$1 python3 "$HOME/.codex/statusline.py"
+  fi
+fi
+if [ "$(cat "$state" 2>/dev/null)" = done ] && [ $(( $(date +%s) - $(stat -f %m "$state") )) -gt 60 ]; then
+  python3 "$HOME/.codex/statusline.py" "$1"
+fi
+exec "$HOME/.local/bin/tmux-fresh" "$status" 43200

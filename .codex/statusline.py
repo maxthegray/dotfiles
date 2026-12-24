@@ -3,13 +3,27 @@
 
 import json
 import os
+import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 
 STATE_DB = os.path.expanduser("~/.codex/state_5.sqlite")
 RATE_CACHE = os.path.expanduser("~/.codex/rate_limits_cache.json")
 MODEL_CACHE = os.path.expanduser("~/.codex/model_cache.json")
+
+# "nobold" does nothing visible; it marks the one color that changes with the state.
+STATE_COLORS = {"working": "#8192FE", "done": "#A7C080", "waiting": "#FF4545", "idle": "#859289"}
+EVENT_STATES = {
+    "SessionStart": "idle",
+    "UserPromptSubmit": "working",
+    "PostToolUse": "working",
+    "PermissionRequest": "waiting",
+    "Stop": "done",
+    "Interrupt": "idle",
+}
 
 
 def load_json(path):
@@ -44,8 +58,8 @@ def thread_info(session_id):
         return {}
 
 
-def latest_usage(path):
-    """Read the newest token_count event without loading a large rollout in memory."""
+def latest_event(path, kind):
+    """Read the newest event of one kind without loading a large rollout in memory."""
     if not path:
         return {}
     try:
@@ -64,15 +78,95 @@ def latest_usage(path):
                 else:
                     block = b""
                 for raw in reversed(lines):
-                    if b'"type":"token_count"' not in raw:
+                    if f'"type":"{kind}"'.encode() not in raw:
                         continue
                     event = json.loads(raw)
                     payload = event.get("payload") or {}
-                    if payload.get("type") == "token_count":
+                    if kind in (event.get("type"), payload.get("type")):
                         return payload
     except (OSError, ValueError):
         pass
     return {}
+
+
+def tmux(*args):
+    binary = shutil.which("tmux") or "/opt/homebrew/bin/tmux"
+    try:
+        return subprocess.run([binary, *args], capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def find_pane(session_id, cwd, typing):
+    """Hooks run in the shared app-server daemon, whose TMUX_PANE is wherever it was started.
+
+    A prompt comes from the pane being typed in, so that ties the session to its pane;
+    until then, match on the folder.
+    """
+    fields = ("pane_id", "pane_current_command", "pane_current_path", "@codex_session",
+              "#{&&:#{pane_active},#{&&:#{window_active},#{session_attached}}}")
+    fmt = "\t".join(f if f.startswith("#") else f"#{{{f}}}" for f in fields)
+    panes = [line.split("\t") for line in tmux("list-panes", "-a", "-F", fmt).splitlines()]
+    panes = [p for p in panes if len(p) == len(fields) and p[1] == "codex"]
+    here = [p for p in panes if cwd and os.path.realpath(p[2]) == os.path.realpath(cwd)]
+    known = [p for p in panes if session_id and p[3] == session_id]
+    typed = [p for p in here if typing and p[4] == "1"]
+    unclaimed = [p for p in here if not p[3]]
+    match = typed or known or unclaimed or here
+    if not match:
+        return None
+    pane = match[0][0]
+    if session_id and typing:
+        for p in known:
+            if p[0] != pane:
+                tmux("set-option", "-pu", "-t", p[0], "@codex_session")
+                reset(p[0])
+        tmux("set-option", "-p", "-t", pane, "@codex_session", session_id)
+    return pane
+
+
+def read_state(pane):
+    try:
+        with open(f"/tmp/codex_state_{pane}") as handle:
+            state = handle.read()
+        return state if state in STATE_COLORS else "idle"
+    except OSError:
+        return "idle"
+
+
+def publish(pane, state):
+    """Tell the window list in ~/.tmux.conf, only on a change: setting an option redraws every pane."""
+    value = f"codex-{state}"
+    if tmux("display-message", "-p", "-t", pane, "#{@agent_state}").strip() != value:
+        tmux("set-option", "-p", "-t", pane, "@agent_state", value)
+        subprocess.Popen(
+            [os.path.expanduser("~/.local/bin/agent-window"), pane], start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+
+def write_state(pane, state):
+    try:
+        with open(f"/tmp/codex_state_{pane}", "w") as handle:
+            handle.write(state)
+    except OSError:
+        pass
+    publish(pane, state)
+
+
+def reset(pane):
+    """Back to blue: a finished answer has been seen (~/.local/bin/tmux-codex), or the session moved."""
+    write_state(pane, "idle")
+    path = f"/tmp/codex_status_{pane}"
+    try:
+        with open(path) as handle:
+            status = handle.read()
+        seen = os.stat(path)
+        with open(path, "w") as handle:
+            handle.write(re.sub(r"#\[fg=#\w{6},nobold\]", f"#[fg={STATE_COLORS['idle']},nobold]", status))
+        os.utime(path, (seen.st_atime, seen.st_mtime))
+    except OSError:
+        pass
 
 
 def fmt_eta(seconds):
@@ -114,7 +208,8 @@ def main():
 
     session_id = ctx.get("session_id") or ctx.get("thread_id") or ""
     thread = thread_info(session_id)
-    usage = latest_usage(ctx.get("transcript_path") or thread.get("rollout_path"))
+    transcript = ctx.get("transcript_path") or thread.get("rollout_path")
+    usage = latest_event(transcript, "token_count")
     limits = usage.get("rate_limits") or {}
     stale = not bool(limits.get("primary") or limits.get("secondary"))
     if stale:
@@ -130,6 +225,15 @@ def main():
     # Some hook events omit model/effort; reuse the last value seen for this pane
     # so the model name never flickers out between turns or during tool use.
     pane = os.environ.get("TMUX_PANE")
+    event = ctx.get("hook_event_name")
+    if event:
+        pane = find_pane(session_id, ctx.get("cwd"), event == "UserPromptSubmit")
+        state = EVENT_STATES.get(event)
+        # With auto_review, Codex settles the request itself and never asks.
+        if state == "waiting" and latest_event(transcript, "turn_context").get("approvals_reviewer") == "auto_review":
+            state = "working"
+        if pane and state:
+            write_state(pane, state)
     model_cache = load_json(MODEL_CACHE)
     if model:
         if pane:
@@ -140,11 +244,15 @@ def main():
         model = remembered.get("model", "")
         effort = effort or remembered.get("effort", "")
 
+    if not pane:
+        return
     parts = []
     if model:
-        model_part = f"#[fg=#83a598]{model}"
+        state = read_state(pane)
         if effort:
-            model_part += f" #[fg=#859289]{effort}"
+            model_part = f"#[fg=#83a598]{model} #[fg={STATE_COLORS[state]},nobold]{effort}"
+        else:
+            model_part = f"#[fg={'#83a598' if state == 'idle' else STATE_COLORS[state]},nobold]{model}"
         parts.append(model_part + "#[fg=#859289]")
 
     now = time.time()
@@ -158,10 +266,10 @@ def main():
             used = 0
         segment = f"{'~' if stale else ''}{window_label(window)} {tmux_bar(used / 100, width)} {used:.0f}%"
         if show_reset and resets_at and resets_at > now:
-            segment += f" #[fg=#859289]({fmt_eta(resets_at - now)})"
+            segment += f" #[fg=#859289]{fmt_eta(resets_at - now)}"
         parts.append(segment)
 
-    if not pane or not parts:
+    if not parts:
         return
     separator = " #[fg=#3d3d3d]│#[fg=#859289] "
     status = "#[fg=#3d3d3d]│#[fg=#859289] " + separator.join(parts) + " "
@@ -170,7 +278,11 @@ def main():
             handle.write(status)
     except OSError:
         pass
+    tmux("refresh-client", "-S")
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1:
+        reset(sys.argv[1])
+    else:
+        main()

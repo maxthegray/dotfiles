@@ -1,0 +1,86 @@
+#!/bin/sh
+# FTC Control Hub indicator for the tmux status bar (see status-right in
+# ~/.tmux.conf). Empty when no adb device is attached, otherwise:
+#   green CH  — Robot Controller app running
+#   amber CH  — hub connected, RC app not running
+#   red   CH  — device unauthorized/offline
+# Suffix is usb or wifi. Output is cached for $ttl seconds because tmux runs
+# this every status-interval and adb shell round-trips aren't free.
+# State changes are forwarded to the tmux pet (`pet event hub-*|rc-*`).
+cache=/tmp/tmux_ftc
+statefile=/tmp/tmux_ftc_state
+ttl=5
+repo="$HOME/Coding/Robotics/FTC/biobuzz"
+
+show() { printf '#[fg=#3d3d3d]│#[fg=%s] %s ' "$1" "$2"; }
+
+undeployed() {
+  [ -f "$repo/.last-deploy-sha" ] || return 0
+  current=$(cd "$repo" && bash tools/deploy/snapshot.sh 2>/dev/null) || return 1
+  git -C "$repo" diff --quiet "$(cat "$repo/.last-deploy-sha")" "$current" -- TeamCode FtcRobotController '*.gradle' gradle.properties 2>/dev/null
+  [ $? -eq 1 ]
+}
+
+if [ -f /tmp/ftc_deploy ]; then
+  age=$(( $(date +%s) - $(stat -f %m /tmp/ftc_deploy) ))
+  case "$(cat /tmp/ftc_deploy)" in
+    building) [ "$age" -lt 600 ] && { show '#DBBC7F' 'building…'; exit 0; } ;;
+    failed)   [ "$age" -lt 300 ] && { show '#E67E80' '✗ deploy failed'; exit 0; } ;;
+    ok)       [ "$age" -lt 30 ] && { show '#A7C080' '✓ deployed'; exit 0; } ;;
+  esac
+fi
+
+if [ -f "$cache" ] && [ $(( $(date +%s) - $(stat -f %m "$cache") )) -lt "$ttl" ]; then
+  cat "$cache"
+  exit 0
+fi
+
+command -v adb >/dev/null 2>&1 || exit 0
+
+notify_pet() {
+  prev=$(cat "$statefile" 2>/dev/null || echo none)
+  printf '%s' "$1" > "$statefile"
+  ev=
+  case "$prev>$1" in
+    none\>app|none\>noapp|unauth\>app|unauth\>noapp) ev=hub-connect ;;
+    app\>none|noapp\>none) ev=hub-disconnect ;;
+    app\>noapp) ev=rc-crash ;;
+    noapp\>app) ev=rc-up ;;
+  esac
+  [ -n "$ev" ] && "$HOME/.local/bin/pet" event "$ev" </dev/null >/dev/null 2>&1 &
+}
+
+line=$(adb devices -l 2>/dev/null | awk 'NR > 1 && NF { if ($2 == "device") { print; exit } if (!first) first = $0 } END { if (first) print first }')
+if [ -z "$line" ]; then
+  notify_pet none
+  printf '' > "$cache"
+  exit 0
+fi
+
+serial=${line%% *}
+state=$(printf '%s\n' "$line" | awk '{print $2}')
+model=$(printf '%s\n' "$line" | sed -n 's/.*model:\([^ ]*\).*/\1/p')
+
+case "$serial" in
+  *:*) link=wifi ;;
+  *)   link=usb ;;
+esac
+
+case "$model$serial" in
+  *[Cc]ontrol*|192.168.43.1*) label=CH ;;
+  *) label=$(printf '%s' "${model:-$serial}" | cut -c1-12) ;;
+esac
+
+if [ "$state" != device ]; then
+  color="#E67E80"; notify_pet unauth
+elif [ -n "$(adb -s "$serial" shell pidof com.qualcomm.ftcrobotcontroller 2>/dev/null)" ]; then
+  color="#A7C080"; notify_pet app
+else
+  color="#DBBC7F"; notify_pet noapp
+fi
+
+if [ "$state" = device ] && undeployed; then
+  show '#DBBC7F' 'undeployed' | tee "$cache"
+else
+  printf '#[fg=#3d3d3d]│#[fg=%s] %s #[fg=#859289]%s ' "$color" "$label" "$link" | tee "$cache"
+fi

@@ -11,7 +11,7 @@ PATHS=(
   .vimrc .tmux.conf
   .gitconfig .gitignore_global
   .config/nvim .config/starship.toml .config/lazygit
-  .local/bin/tmux-git-branch .local/bin/termtheme
+  .local/bin/tmux-git-branch .local/bin/tmux-ftc .local/bin/tmux-codex .local/bin/agent-window .local/bin/termtheme
   .claude/statusline.py .claude/settings.json
 )
 

@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Slice a tmux window's name into one color per busy Claude or Codex in it.
+
+Usage: agent-window PANE_OR_WINDOW. Run when an agent changes state, and by the
+window-renamed and window-layout-changed hooks in ~/.tmux.conf, which shows the
+result (@agent_name) as long as it was made for the current name (@agent_for).
+"""
+import fcntl
+import shutil
+import subprocess
+import sys
+
+COLORS = {"claude-working": "#D7AFFF", "codex-working": "#8192FE", "waiting": "#FF4545", "done": "#A7C080"}
+ALTERNATE = 0.5  # how much lighter a slice is when its neighbor has the same color
+
+binary = shutil.which("tmux") or "/opt/homebrew/bin/tmux"
+
+
+def tmux(*args):
+    return subprocess.run([binary, *args], capture_output=True, text=True).stdout
+
+
+def lighter(color):
+    return "#%02X%02X%02X" % tuple(round(c + (255 - c) * ALTERNATE) for c in bytes.fromhex(color[1:]))
+
+
+def slices(name, states):
+    colors = [COLORS.get(s) or COLORS.get(s.partition("-")[2]) for s in states]
+    colors = [c for c in colors if c]
+    if not colors:
+        return ""
+    name = name.ljust(len(colors), "•")
+    out, before = "", None
+    for i, color in enumerate(colors):
+        shade = lighter(color) if color == before else color
+        before = shade
+        start, end = (round(len(name) * k / len(colors)) for k in (i, i + 1))
+        out += f"#[fg={shade}]" + name[start:end].replace("#", "##")
+    return out
+
+
+def main():
+    target = sys.argv[1]
+    with open("/tmp/agent_window.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = [r.split("\t") for r in tmux(
+            "list-panes", "-t", target, "-F", "#{window_name}\t#{@agent_state}\t#{@agent_for}\t#{@agent_name}",
+        ).splitlines()]
+        if not rows:
+            return
+        name, _, made_for, current = rows[0]
+        styled = slices(name, [r[1] for r in rows])
+        if not styled:
+            if current:
+                tmux("set-option", "-wu", "-t", target, "@agent_name")
+        elif (made_for, current) != (name, styled):
+            tmux("set-option", "-w", "-t", target, "@agent_for", name, ";",
+                 "set-option", "-w", "-t", target, "@agent_name", styled)
+
+
+if __name__ == "__main__":
+    main()

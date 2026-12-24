@@ -30,11 +30,11 @@ if [ -n "$branch" ]; then
       color="#7FBBB3" # pushed, up to date with remote
     fi
   fi
-  printf '#[fg=#3d3d3d]│#[fg=%s] ⎇ %s #[fg=#859289]' "$color" "$branch" > "$file"
+  printf '#[fg=%s]⎇ %s #[fg=#859289]' "$color" "$branch" > "$file"
 elif git rev-parse --git-dir >/dev/null 2>&1 && sha=$(git rev-parse --short HEAD 2>/dev/null) && [ -n "$sha" ]; then
   # Detached HEAD (rebase, bisect, checked-out tag/SHA) — no current branch.
   # Purple + @sha so you know you're floating instead of the segment vanishing.
-  printf '#[fg=#3d3d3d]│#[fg=#D699B6] ⎇ @%s #[fg=#859289]' "$sha" > "$file"
+  printf '#[fg=#D699B6]⎇ @%s #[fg=#859289]' "$sha" > "$file"
 else
   printf '' > "$file"
 fi
