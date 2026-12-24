@@ -78,11 +78,48 @@ function _tmux_precmd() {
   print -rn -- $'\e[0m'   # defensive: clear any SGR (e.g. leaked underline) before prompt
   [ -z "$TMUX_PANE" ] && return
   rm -f "/tmp/claude_status_$TMUX_PANE"
+  if [ -e "/tmp/claude_state_$TMUX_PANE" ] || [ -e "/tmp/codex_state_$TMUX_PANE" ]; then
+    rm -f "/tmp/claude_state_$TMUX_PANE" "/tmp/codex_state_$TMUX_PANE"
+    tmux set -pu -t "$TMUX_PANE" @agent_state \; set -pu -t "$TMUX_PANE" @codex_session
+    ~/.local/bin/agent-window "$TMUX_PANE"
+  fi
   rm -f "/tmp/codex_status_$TMUX_PANE"
   rm -f "/tmp/ollama_status_$TMUX_PANE"
   _tmux_update_branch
 }
 add-zsh-hook precmd _tmux_precmd
+
+# tmux pet reacts to commits, pushes, builds and deploys; any command keeps it
+# awake. Deploys touch ~/.tmux_pet/deploying so tmux-ftc doesn't mistake the
+# RC app restarting during an install for a crash.
+function _pet_is_deploy() { [[ $1 == ((make|bot)\ (deploy|install|hot)*|*gradle*\ *install*|*gradle*\ *deploySloth*) ]] }
+function _pet_preexec() {
+  _pet_cmd=$1
+  [[ -d ~/.tmux_pet ]] || return
+  _pet_is_deploy $1 && : >| ~/.tmux_pet/deploying
+}
+function _pet_precmd() {
+  local st=$? ev=
+  [[ -d ~/.tmux_pet ]] || return
+  : >| ~/.tmux_pet/activity
+  (( st > 128 )) && { _pet_cmd=; return }   # Ctrl-C isn't a failure
+  if _pet_is_deploy $_pet_cmd; then
+    : >| ~/.tmux_pet/deploying
+    (( st )) && ev=build-fail || ev=deploy
+  else
+    case $_pet_cmd in
+      (git\ commit*) (( st )) || ev=commit ;;
+      (git\ push*)   (( st )) || ev=push ;;
+      (./gradlew*|gradle\ *|pytest*|python*\ -m\ pytest*|(make|bot)\ (build|test)*|cargo\ build*|cargo\ test*|npm\ test*|npm\ run\ build*|go\ build*|go\ test*)
+        (( st )) && ev=build-fail || ev=build-ok ;;
+    esac
+  fi
+  _pet_cmd=
+  [[ -n $ev ]] || return
+  pet event $ev &!
+}
+add-zsh-hook preexec _pet_preexec
+precmd_functions=(_pet_precmd ${precmd_functions:#_pet_precmd})
 
 alias cat='bat'
 alias ls='eza --icons'
@@ -96,6 +133,13 @@ alias cc='claude'
 alias ccr='claude --resume'
 alias ccc='claude --continue'
 alias ccp='claude -p'
+function codex() {
+  if [[ -n "$TMUX_PANE" ]]; then
+    print -r -- '{}' | python3 "$HOME/.codex/statusline.py"
+    tmux refresh-client -S 2>/dev/null
+  fi
+  command codex "$@"
+}
 alias cx='codex'
 
 # local LLMs via ollama (offline). The tmux token bar is now driven globally by
@@ -124,3 +168,12 @@ function _ollama_no_histsave() {
   return 0
 }
 add-zsh-hook zshaddhistory _ollama_no_histsave
+
+# later: tag completion and dependency highlighting
+source "$HOME/Coding/later/shell/later.zsh"
+
+bot() {
+  local repo=~/Coding/Robotics/FTC/biobuzz
+  [[ $PWD/ == $repo/* ]] || { print -u2 "bot only works inside biobuzz"; return 1; }
+  make --no-print-directory -C $repo "$@"
+}
