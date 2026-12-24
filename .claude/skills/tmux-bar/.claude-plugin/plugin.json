@@ -1,0 +1,1 @@
+{ "name": "tmux-bar", "version": "0.1.0", "description": "Feeds the tmux status bar through ~/.claude/statusline.py, without the blank row a statusLine command keeps." }

@@ -1,0 +1,10 @@
+{
+  "name": "Violet",
+  "base": "dark",
+  "overrides": {
+    "claude": "#C4A7F7",
+    "claudeShimmer": "#E2D3FD",
+    "inactive": "#A892D0",
+    "inactiveShimmer": "#CBBBE8"
+  }
+}

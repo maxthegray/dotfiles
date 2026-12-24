@@ -1,0 +1,10 @@
+{
+  "name": "Blue",
+  "base": "dark",
+  "overrides": {
+    "claude": "#B0D7F5",
+    "claudeShimmer": "#EAF5FE",
+    "inactive": "ansi256(67)",
+    "inactiveShimmer": "ansi256(110)"
+  }
+}

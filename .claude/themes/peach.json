@@ -1,0 +1,10 @@
+{
+  "name": "Peach",
+  "base": "dark",
+  "overrides": {
+    "claude": "ansi256(216)",
+    "claudeShimmer": "ansi256(223)",
+    "inactive": "ansi256(137)",
+    "inactiveShimmer": "ansi256(216)"
+  }
+}

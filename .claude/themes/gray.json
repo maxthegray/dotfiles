@@ -1,0 +1,10 @@
+{
+  "name": "Quiet gray",
+  "base": "dark",
+  "overrides": {
+    "claude": "ansi256(250)",
+    "claudeShimmer": "ansi256(231)",
+    "inactive": "ansi256(243)",
+    "inactiveShimmer": "ansi256(250)"
+  }
+}
