@@ -1,1 +1,1 @@
-{ "name": "logo-pulse", "version": "0.1.0", "description": "Pulses the Claude logo in place of the spinner's icon. Needs the ClaudePulse font (~/dotfiles/fonts/claude-pulse), in iTerm2 only." }
+{ "name": "logo-pulse", "version": "0.2.0", "description": "Keeps a steady wave moving through the spinner's word, and pulses the Claude logo in place of its icon (needs the ClaudePulse font in ~/dotfiles/fonts/claude-pulse, iTerm2 only)." }
